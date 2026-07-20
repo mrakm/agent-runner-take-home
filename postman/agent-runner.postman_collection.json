@@ -1,0 +1,481 @@
+{
+  "info": {
+    "name": "Agent Runner",
+    "_postman_id": "a1b2c3d4-0001-4000-8000-000000000001",
+    "description": "Governed agent-runner take-home.\n\nEndpoints are under {{baseUrl}}/api/v1. A healthcheck lives at {{baseUrl}}/healthz.\n\nVariables (set in the collection or an environment):\n  baseUrl      – the deployed or local origin (default https://agent-runner-take-home.onrender.com)\n  taskId       – populated automatically by 'Create task'\n  runId        – populated automatically by 'Start run'\n  newTaskId    – used by the 'Supervised approve path' folder so it doesn't clobber the main flow\n  newRunId     – used by the 'Supervised approve path' folder\n\nThe 'End-to-end flow' folder chains the requests with test scripts so you can Run Folder\nand watch a run go from create-task → start-run → poll-until-terminal → stream-SSE,\nwith taskId/runId carried automatically between requests.\n\nLocal run:  uvicorn app.main:app --reload   (set baseUrl=http://localhost:8000)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://agent-runner-take-home.onrender.com", "type": "string" },
+    { "key": "taskId", "value": "", "type": "string" },
+    { "key": "runId", "value": "", "type": "string" },
+    { "key": "newTaskId", "value": "", "type": "string" },
+    { "key": "newRunId", "value": "", "type": "string" }
+  ],
+  "auth": { "type": "noauth" },
+  "item": [
+    {
+      "name": "Healthcheck",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/healthz",
+          "host": ["{{baseUrl}}"],
+          "path": ["healthz"]
+        },
+        "description": "Liveness probe. Returns {\"ok\": true}. Render's health check points here."
+      },
+      "response": []
+    },
+    {
+      "name": "OpenAPI schema",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/openapi.json",
+          "host": ["{{baseUrl}}"],
+          "path": ["openapi.json"]
+        },
+        "description": "The FastAPI-generated OpenAPI document. The interactive Swagger UI is at {{baseUrl}}/docs."
+      },
+      "response": []
+    },
+    {
+      "name": "End-to-end flow (run this folder)",
+      "description": "Run this folder (Runner → Run folder) to execute the full happy path automatically. Each request's Tests tab extracts IDs into collection variables so the next request can use them.",
+      "item": [
+        {
+          "name": "1. Create task",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201-ish / 200 with id', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.id).to.be.a('string');",
+                  "    pm.collectionVariables.set('taskId', body.id);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"Send a renewal follow-up to Acme.\",\n  \"scenario\": \"send_followup\",\n  \"autonomy\": \"autonomous\",\n  \"expected_effects\": [\n    { \"tool\": \"send_message\", \"match\": { \"contact_id\": \"c_1\" } }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/tasks",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "tasks"]
+            },
+            "description": "Create a task using the deterministic `send_followup` scenario. The test script saves the returned task id to the `taskId` variable."
+          },
+          "response": []
+        },
+        {
+          "name": "2. Start run",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 with run id, status pending', function () {",
+                  "    pm.expect(pm.response.code).to.equal(201);",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.id).to.be.a('string');",
+                  "    pm.expect(body.status).to.equal('pending');",
+                  "    pm.collectionVariables.set('runId', body.id);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"task_id\": \"{{taskId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs"]
+            },
+            "description": "Start a run for the task created in step 1. The agent loop starts in the background; this returns the run immediately with status `pending`. The test script saves the run id to `runId`."
+          },
+          "response": []
+        },
+        {
+          "name": "3. Poll run until terminal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('run reached a terminal status', function () {",
+                  "    pm.expect(['completed', 'failed', 'rejected']).to.include(body.status);",
+                  "});",
+                  "if (body.status === 'completed') {",
+                  "    pm.test('verdict present and passed', function () {",
+                  "        pm.expect(body.verdict).to.not.be.null;",
+                  "        pm.expect(body.verdict.passed).to.be.true;",
+                  "    });",
+                  "    console.log('effects:', JSON.stringify(body.effects));",
+                  "    console.log('verdict:', JSON.stringify(body.verdict));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs/{{runId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs", "{{runId}}"]
+            },
+            "description": "Fetch the run. On a cold free-tier instance the agent may still be running — re-send this request until `status` is `completed` (the agent loop is fast once warm). The test script asserts a terminal status and, on completion, that a passing verdict is attached."
+          },
+          "response": []
+        },
+        {
+          "name": "4. Stream run events (SSE)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The raw SSE text arrives as the response body: data: {...}\\n\\n lines,",
+                  "// ending with `event: done` + a data line carrying the terminal status.",
+                  "const text = pm.response.text();",
+                  "pm.test('SSE delivered a done sentinel', function () {",
+                  "    pm.expect(text).to.include('event: done');",
+                  "});",
+                  "pm.test('SSE delivered at least one step', function () {",
+                  "    pm.expect(text).to.include('\"type\":');",
+                  "});",
+                  "pm.test('done sentinel carries completed status', function () {",
+                  "    pm.expect(text).to.include('{\"type\": \"done\", \"status\": \"completed\"}');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "text/event-stream" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs/{{runId}}/events",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs", "{{runId}}", "events"]
+            },
+            "description": "Server-Sent Events stream for the run. Because the run from step 3 is already complete, the server snapshots the recorded steps (replay) then emits the `done` sentinel — so you'll see the full history plus the terminal event in one response. Postman renders the streamed chunks into the response body."
+          },
+          "response": []
+        },
+        {
+          "name": "5. Decision on completed run -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 when no gate is open', function () {",
+                  "    pm.expect(pm.response.code).to.equal(409);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approved\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs/{{runId}}/decision",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs", "{{runId}}", "decision"]
+            },
+            "description": "Posting a decision on a run that is not awaiting approval (here, already completed) returns 409. This closes the happy-path folder by confirming the gate-closed error path."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Supervised approve path (run this folder)",
+      "description": "Demonstrates the human-in-the-loop gate. Uses separate variables (newTaskId/newRunId) so it doesn't disturb the main flow. Run the folder: it creates a supervised run, polls until it's awaiting_approval, approves it, then polls until completed.",
+      "item": [
+        {
+          "name": "1. Create supervised task",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('task created', function () {",
+                  "    pm.expect(body.id).to.be.a('string');",
+                  "    pm.collectionVariables.set('newTaskId', body.id);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"Send a follow-up (supervised).\",\n  \"scenario\": \"send_followup\",\n  \"autonomy\": \"supervised\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/tasks",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "tasks"]
+            },
+            "description": "Supervised autonomy: the write (send_message) will pause for approval."
+          },
+          "response": []
+        },
+        {
+          "name": "2. Start supervised run",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('run created', function () {",
+                  "    pm.expect(body.id).to.be.a('string');",
+                  "    pm.collectionVariables.set('newRunId', body.id);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"task_id\": \"{{newTaskId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs"]
+            },
+            "description": "Starts the supervised run in the background."
+          },
+          "response": []
+        },
+        {
+          "name": "3. Poll until awaiting_approval",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "console.log('status:', body.status);",
+                  "pm.test('run reached awaiting_approval', function () {",
+                  "    pm.expect(body.status).to.equal('awaiting_approval');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs/{{newRunId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs", "{{newRunId}}"]
+            },
+            "description": "Re-send until status is `awaiting_approval`. The send_followup scenario does search_contacts (read, allowed) then send_message (write, gated) — so the run pauses at the send. On a cold instance this may take a couple of seconds to warm up first."
+          },
+          "response": []
+        },
+        {
+          "name": "4. Approve the gate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('approval accepted', function () {",
+                  "    pm.expect(pm.response.code).to.equal(200);",
+                  "    pm.expect(body.ok).to.be.true;",
+                  "    pm.expect(body.approved).to.be.true;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approved\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs/{{newRunId}}/decision",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs", "{{newRunId}}", "decision"]
+            },
+            "description": "Approve the pending write. The run resumes, executes the send_message, and continues to completion."
+          },
+          "response": []
+        },
+        {
+          "name": "5. Poll until completed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "console.log('status:', body.status);",
+                  "pm.test('supervised run completed after approval', function () {",
+                  "    pm.expect(body.status).to.equal('completed');",
+                  "});",
+                  "if (body.status === 'completed') {",
+                  "    console.log('effects:', JSON.stringify(body.effects));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/runs/{{newRunId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "runs", "{{newRunId}}"]
+            },
+            "description": "After approval, re-send until status is `completed`. The send_message effect should now be recorded (simulated: false)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Individual endpoints",
+      "description": "Standalone requests for each route, useful for ad-hoc exploration. The create/start requests here also populate taskId/runId so the GET requests work after.",
+      "item": [
+        {
+          "name": "POST /tasks",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body && body.id) pm.collectionVariables.set('taskId', body.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"goal\": \"Update Initech stage to renewed.\",\n  \"scenario\": \"update_stage\",\n  \"autonomy\": \"autonomous\",\n  \"expected_effects\": [\n    { \"tool\": \"update_contact\", \"match\": { \"contact_id\": \"c_3\" } }\n  ]\n}"
+            },
+            "url": { "raw": "{{baseUrl}}/api/v1/tasks", "host": ["{{baseUrl}}"], "path": ["api", "v1", "tasks"] }
+          },
+          "response": []
+        },
+        {
+          "name": "GET /tasks/{id}",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/v1/tasks/{{taskId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "tasks", "{{taskId}}"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /runs",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body && body.id) pm.collectionVariables.set('runId', body.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"task_id\": \"{{taskId}}\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/runs", "host": ["{{baseUrl}}"], "path": ["api", "v1", "runs"] }
+          },
+          "response": []
+        },
+        {
+          "name": "GET /runs/{id}",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/v1/runs/{{runId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "runs", "{{runId}}"] }
+          },
+          "response": []
+        },
+        {
+          "name": "GET /runs/{id}/events (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "text/event-stream" }],
+            "url": { "raw": "{{baseUrl}}/api/v1/runs/{{runId}}/events", "host": ["{{baseUrl}}"], "path": ["api", "v1", "runs", "{{runId}}", "events"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /runs/{id}/decision",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"approved\": true\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/runs/{{runId}}/decision", "host": ["{{baseUrl}}"], "path": ["api", "v1", "runs", "{{runId}}", "decision"] }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
