@@ -1,0 +1,26 @@
+# Render Blueprint for the Agent Runner.
+#
+# This app keeps all state in-process (app/store.py is a module-global dict: tasks, runs,
+# SSE subscribers, approval-gate futures). It MUST run as a single web service with a single
+# worker — scaling to multiple instances would split runs across processes (GET /runs/{id}
+# would 404 on the wrong instance, SSE streams and approval gates would break).
+#
+# State is also lost on every deploy / restart / free-tier sleep. That is intentional per the
+# BRIEF (in-process state only) and fine for a demo. For production you'd externalize the store
+# (see README "Next steps" S2).
+#
+# The mock model (app/model_client.py) needs no API keys or secrets, so no env vars are
+# required beyond PORT, which Render injects automatically.
+services:
+  - type: web
+    name: agent-runner
+    runtime: python
+    # Render reads .python-version (3.12). Override here only if you want to pin differently.
+    plan: free
+    # Keep ONE instance: the in-memory store cannot be shared across instances.
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    # No autoscaling — a single instance is required for state consistency.
+    healthCheckPath: /healthz
+    autoDeploy: true

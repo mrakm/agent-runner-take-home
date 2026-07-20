@@ -19,6 +19,25 @@ uvicorn app.main:app --reload                # http://127.0.0.1:8000  (docs at /
 Requires Python 3.11+. Zero manual setup: `pip install -r requirements.txt && pytest` is green
 out of the box.
 
+## Deploy on Render
+
+A `render.yaml` blueprint is included. It defines a single-instance Python web service that
+runs `uvicorn app.main:app --host 0.0.0.0 --port $PORT` (no `--reload` in production).
+
+1. Push this repo to GitHub/GitLab.
+2. In Render, **New → Blueprint**, select the repo. Render reads `render.yaml` and provisions
+   the `agent-runner` web service.
+3. Deploy. The mock model needs no API keys or secrets — `PORT` is the only env var and Render
+   injects it automatically. Interactive docs land at `https://<your-service>.onrender.com/docs`.
+4. `GET /healthz` is the health check.
+
+**Single-instance constraint (important):** all run state lives in an in-process dict
+(`app/store.py`) — tasks, runs, SSE subscribers, and approval-gate futures. Render must run
+**exactly one instance / one worker**. Scaling to multiple instances would split runs across
+processes (`GET /runs/{id}` 404s on the wrong instance; SSE streams and approval gates break).
+The blueprint pins one instance. State is also wiped on every deploy, restart, or free-tier
+sleep — acceptable for a demo; for production, externalize the store (see "Next steps" S2).
+
 ## What it does
 
 - **Create a task** (`POST /api/v1/tasks`) with a goal, a deterministic model `scenario`, an
