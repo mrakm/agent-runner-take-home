@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any, Optional
 
 from pydantic import ValidationError
 
 from app.autonomy import evaluate_gate
 from app.config import SETTINGS, Settings
-from app.model_client import ModelClient, complete_with_retry
+from app.model_client import FatalError, ModelClient, complete_with_retry
 from app.models import AgentIntent, Effect, Run, Step
 from app.store import Store
 from app.tools import ToolDef, ToolError, Workspace
@@ -64,7 +65,97 @@ async def run_agent(run: Run, deps: AgentDeps) -> Run:
     The helpers below (`_decide`, `_await_approval`, `_execute`, `_observation`) are provided —
     use them, or replace them. `make_run` in tests/helpers.py shows how a run/deps are constructed.
     """
-    raise NotImplementedError("run_agent")
+    task = deps.store.get_task(run.task_id)
+    run.status = "running"
+    messages: list[dict] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": task.goal if task else "do the task"},
+    ]
+    writes_done = 0
+
+    def emit(type_: str, **fields: Any) -> None:
+        step = Step(index=len(run.steps), type=type_, **fields)
+        deps.store.publish(run.id, step)
+
+    try:
+        if task is None:
+            run.status = "failed"
+            run.error = f"task {run.task_id!r} not found"
+            return run
+
+        for _ in range(deps.settings.max_steps):
+            intent = await _decide(deps, messages)
+
+            if intent is None:
+                emit("error", message="model produced unparseable output")
+                run.status = "failed"
+                run.error = "unparseable model output"
+                return run
+
+            emit("thought", message=intent.thought)
+
+            if intent.intent == "final":
+                emit("final", message=intent.answer or "")
+                run.status = "completed"
+                run.verdict = verify(task, run)
+                return run
+
+            tool = deps.registry.get(intent.tool)
+            if tool is None:
+                msg = f"unknown tool: {intent.tool!r}"
+                emit("tool_call", tool=intent.tool, args=intent.args, ok=False)
+                emit("error", message=msg)
+                messages.append({"role": "user", "content": f"Observation: {msg}"})
+                continue
+
+            if tool.kind == "write" and "idempotency_key" not in intent.args:
+                body = intent.args.get("body", "")
+                body_hash = hashlib.sha256(str(body).encode()).hexdigest()[:8]
+                intent.args["idempotency_key"] = (
+                    f"{run.id}:{tool.name}:{intent.args.get('contact_id', '')}:{body_hash}"
+                )
+
+            emit("tool_call", tool=tool.name, args=intent.args)
+
+            gate = evaluate_gate(
+                run.autonomy, tool.kind, writes_done, deps.settings.max_auto_writes
+            )
+
+            if gate.requires_input:
+                approved = await _await_approval(run, deps, emit)
+                if not approved:
+                    obs = {"error": "gate rejected by reviewer"}
+                    emit("tool_result", tool=tool.name, result=obs, ok=False)
+                    messages.append({"role": "user", "content": _observation(obs)})
+                    continue
+
+            result, ok = _execute(tool, intent.args, run, gate.dry_run, writes_done)
+            emit("tool_result", tool=tool.name, result=result, ok=ok)
+
+            if ok and tool.kind == "write":
+                run.effects.append(
+                    Effect(tool=tool.name, args=intent.args, simulated=gate.dry_run)
+                )
+                if not gate.dry_run:
+                    writes_done += 1
+
+            messages.append({"role": "user", "content": _observation(result)})
+
+        run.status = "failed"
+        run.error = f"max_steps ({deps.settings.max_steps}) reached without completion"
+
+    except FatalError as exc:
+        run.status = "failed"
+        run.error = f"model fatal: {exc}"
+    except Exception as exc:
+        run.status = "failed"
+        run.error = str(exc)
+    finally:
+        if run.status == "completed" and task is not None:
+            run.verdict = run.verdict or verify(task, run)
+        deps.store.mark_done(run.id)
+
+    return run
 
 
 async def _decide(deps: AgentDeps, messages: list[dict]) -> Optional[AgentIntent]:

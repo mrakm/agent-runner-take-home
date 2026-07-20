@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.models import Task, Run, Verdict
+from app.models import ExpectedEffect, Task, Run, Verdict
 
 
 def verify(task: Task, run: Run) -> Verdict:
@@ -18,4 +18,32 @@ def verify(task: Task, run: Run) -> Verdict:
       - this must work identically for shadow runs (effects there are simulated) — that's how a
         shadow stage yields an equivalence proof without touching the real world.
     """
-    raise NotImplementedError("verify")
+    remaining = list(run.effects)  # copy of actuals; we consume from this
+    matched: list[ExpectedEffect] = []
+    missing: list[ExpectedEffect] = []
+
+    for expected in task.expected_effects:
+        idx = None
+        for i, eff in enumerate(remaining):
+            if eff.tool != expected.tool:
+                continue
+            if all(eff.args.get(k) == v for k, v in expected.match.items()):
+                idx = i
+                break  # first-match (A5)
+        if idx is None:
+            missing.append(expected)
+        else:
+            matched.append(expected)
+            remaining.pop(idx)  # consume each actual at most once
+
+    unexpected = remaining  # actuals not accounted for
+    passed = (not missing) and (not unexpected)
+    detail = "ok" if passed else f"missing {len(missing)}, unexpected {len(unexpected)}"
+    return Verdict(
+        passed=passed,
+        matched=matched,
+        missing=missing,
+        unexpected=unexpected,
+        mode=task.autonomy,
+        detail=detail,
+    )
