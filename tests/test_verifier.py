@@ -67,6 +67,8 @@ def test_shadow_effects_treated_identically():
     v = verify(task, run)
     assert v.passed is True  # verifier does not branch on simulated
     assert len(v.matched) == 1
+    assert v.missing == []
+    assert v.unexpected == []
 
 
 def test_empty_expected_empty_actual_passes():
