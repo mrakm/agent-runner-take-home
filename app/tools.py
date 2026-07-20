@@ -49,14 +49,23 @@ class Workspace:
     def send_message(
         self, contact_id: str = "", body: str = "", idempotency_key: str = "", **_: Any
     ) -> dict[str, Any]:
-        # TODO(candidate): make this an idempotent, exactly-once side effect.
-        #  - require contact_id and idempotency_key (raise ToolError if missing); require the
-        #    contact to exist.
-        #  - if this idempotency_key was already used, return the prior result WITHOUT sending
-        #    again (include "deduped": True). Otherwise append to self.messages, remember the
-        #    result under the key (self._idem), and return it with "deduped": False.
-        #  - the result dict should include "message_id" and "contact_id".
-        raise ToolError("send_message not implemented")
+        # Idempotent, exactly-once side effect keyed by `idempotency_key`.
+        if not contact_id or not idempotency_key:
+            raise ToolError("contact_id and idempotency_key are required")
+        if contact_id not in self.contacts:
+            raise ToolError(f"contact {contact_id!r} not found")
+
+        if idempotency_key in self._idem:
+            prior = dict(self._idem[idempotency_key])  # return a copy
+            prior["deduped"] = True
+            return prior
+
+        message_id = f"msg_{len(self.messages) + 1}"
+        record = {"id": message_id, "contact_id": contact_id, "body": body, "key": idempotency_key}
+        self.messages.append(record)
+        result = {"message_id": message_id, "contact_id": contact_id, "deduped": False}
+        self._idem[idempotency_key] = dict(result)  # cache a copy
+        return dict(result)  # return a copy
 
 
 @dataclass(frozen=True)
