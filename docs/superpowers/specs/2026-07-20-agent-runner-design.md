@@ -6,9 +6,10 @@ status: approved
 
 # Agent Runner — Implementation Design
 
-> Implementation design for the governed agent-runner take-home. Validates and consolidates
-> `PRD.md` + `TECHNICAL_DESIGN.md` for the take-home exercise. The PRD defines **what**; this
-> doc records the **decisions we are committing to** for **how**.
+> Implementation design for the governed agent-runner take-home. Consolidates the binding
+> implementation decisions for the take-home exercise, building on `PRD.md` (what) and
+> `TECHNICAL_DESIGN.md` (the full design surface). This spec records the **decisions we are
+> committing to** so implementation can proceed without re-deriving them.
 
 ## 1. Scope
 
@@ -147,7 +148,7 @@ If S3 ships: one extra commit between 10 and 11.
 
 **New tests (6 files):** `tests/test_autonomy.py`, `tests/test_model_client.py`, `tests/test_tools.py`, `tests/test_verifier.py`, `tests/test_agent.py`, `tests/test_api.py`.
 
-**Replace/extend:** `tests/test_example.py`.
+**Replace:** `tests/test_example.py` (delete or repurpose; the real per-component suites supersede it).
 
 **Document:** `README.md`.
 
