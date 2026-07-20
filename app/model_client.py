@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Protocol, Union, runtime_checkable
+from typing import Optional, Protocol, Union, runtime_checkable
 
 from app.config import SETTINGS, Settings
 
@@ -58,12 +58,22 @@ class MockModelClient:
 async def complete_with_retry(
     model: ModelClient, messages: list[dict], settings: Settings = SETTINGS
 ) -> str:
-    """TODO(candidate): invoke the model, retrying on ThrottleError with exponential backoff.
+    """Invoke the model, retrying on ThrottleError with exponential backoff.
 
-    - ThrottleError (429/5xx) → retry up to `settings.model_max_retries`, sleeping
-      `settings.model_backoff_base_seconds * (2 ** attempt)` between attempts.
-    - FatalError (and anything else) → raise immediately; retrying a permanent error just wastes
-      time and quota.
-    Return the model's raw text on success.
+    - ThrottleError (429/5xx) → retry up to `settings.model_max_retries` (total attempts =
+      `model_max_retries + 1`, per A1), sleeping `base * (2 ** attempt)` between attempts.
+    - FatalError and any other exception → raise immediately (never retry a permanent error).
+    Returns the model's raw text on success.
     """
-    raise NotImplementedError("complete_with_retry")
+    last_exc: Optional[ThrottleError] = None
+    for attempt in range(settings.model_max_retries + 1):  # +1 = first try + retries (A1)
+        try:
+            return await model.complete(messages)
+        except ThrottleError as exc:
+            last_exc = exc
+            if attempt >= settings.model_max_retries:
+                break
+            await asyncio.sleep(settings.model_backoff_base_seconds * (2 ** attempt))
+        # FatalError and any other exception: do NOT catch → propagates immediately
+    assert last_exc is not None  # only reachable after exhausting retries on ThrottleError
+    raise last_exc  # ThrottleError after exhausting retries
